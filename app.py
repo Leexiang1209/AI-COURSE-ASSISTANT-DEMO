@@ -29,19 +29,52 @@ LESSON_NOTES = [
 ]
 
 
+# Common simplified-Chinese phrases mapped to the traditional forms used
+# in the notes, so questions typed either way still retrieve correctly.
+SIMPLIFIED_PHRASES = {
+    "什么": "什麼", "机器人": "機械人", "教学": "教學", "怎样": "怎樣",
+    "课程": "課程", "学习": "學習", "学生": "學生", "问题": "問題",
+    "回答": "回答", "检索": "檢索", "生成": "生成", "语言": "語言",
+    "这个": "這個", "为什么": "為什麼", "如何": "如何",
+}
+
+
+def normalize(text):
+    text = text.lower()
+    for simp, trad in SIMPLIFIED_PHRASES.items():
+        text = text.replace(simp, trad)
+    return text
+
+
 def tokenize(text):
-    return re.findall(r"[a-z0-9]+|[\u4e00-\u9fff]", text.lower())
+    """English words plus Chinese character bigrams.
+
+    Bigrams (提示, 工程) match far more precisely than single characters,
+    so unrelated questions no longer retrieve random notes.
+    """
+    text = normalize(text)
+    tokens = re.findall(r"[a-z0-9]+", text)
+    for run in re.findall(r"[\u4e00-\u9fff]+", text):
+        if len(run) == 1:
+            tokens.append(run)
+        else:
+            tokens.extend(run[i:i + 2] for i in range(len(run) - 1))
+    return tokens
 
 
-def retrieve(query, top_k=2):
+def retrieve(query, top_k=2, min_score=0.12):
     q = Counter(tokenize(query))
+    q_norm = math.sqrt(sum(v * v for v in q.values())) or 1
     scored = []
     for title, body in LESSON_NOTES:
-        doc = Counter(tokenize(title + body))
-        score = sum(q[t] * doc.get(t, 0) for t in q) / math.sqrt(sum(v * v for v in doc.values()) or 1)
+        # Title terms count double: a question naming a topic should
+        # retrieve that topic first.
+        doc = Counter(tokenize(title + title + body))
+        d_norm = math.sqrt(sum(v * v for v in doc.values())) or 1
+        score = sum(q[t] * doc.get(t, 0) for t in q) / (q_norm * d_norm)
         scored.append((score, title, body))
     scored.sort(reverse=True)
-    return [(t, b) for s, t, b in scored[:top_k] if s > 0]
+    return [(t, b) for s, t, b in scored[:top_k] if s >= min_score]
 
 
 def answer(query):
@@ -70,6 +103,12 @@ def answer(query):
 st.set_page_config(page_title="AI 課程助教示範", page_icon="🤖")
 st.title("🤖 AI 課程助教示範")
 st.caption("RAG 聊天機械人：根據課堂筆記回答問題，附出處。由 LI Xiang 製作。")
+
+with st.sidebar:
+    st.header("課堂筆記範圍")
+    for _title, _ in LESSON_NOTES:
+        st.write(f"- {_title}")
+    st.caption("試問：「什麼是 RAG？」「提示工程有什麼原則？」")
 
 if "messages" not in st.session_state:
     st.session_state.messages = [
